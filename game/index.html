@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lullock — the bedtime puzzle that dims you to sleep</title>
+<style>
+  html, body { margin: 0; padding: 0; height: 100%; overflow: hidden; background: #10142a; }
+  #stage { display: block; width: 100vw; height: 100vh; touch-action: none; cursor: grab; }
+  #stage.dragging { cursor: grabbing; }
+  #fallback { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
+    color: #c9b98a; font: 16px/1.6 Georgia, serif; text-align: center; padding: 24px; }
+</style>
+</head>
+<body>
+<canvas id="stage" width="1280" height="480"></canvas>
+<noscript><div id="fallback">Lullock needs JavaScript to turn the night sky.<br>Please enable it, then come back when you are ready to wind down.</div></noscript>
+<script type="module" src="./src/main.js"></script>
+</body>
+</html>
