@@ -1,110 +1,102 @@
-// Lullock — hand-in program.
-//
-// Run from the repository root:
-//
-//   MAKEFUN_OUTPUT_DIR=out node main.ts
-//
-// It copies the game (game/) and its four judge screenshots (screenshots/)
-// into the output directory, then writes dossier.json there — the dossier
-// the house library builds from those same files. Outside the grader the
-// MAKEFUN_OUTPUT_DIR environment variable stands in for /output; with no
-// variable set the output goes to out/ next to this file.
-//
-// Standard library only, no network, no build step. Node 22 runs this file
-// as it is.
-
-import { cp, mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { buildDossier } from "./vendor/makefun-game.ts";
+import { cp, mkdir, readFile, readdir, stat, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { buildDossier } from "./vendor/makefun-game.ts";
-
-// The dossier house caps its source text at 160 KiB. Lullock's sources are
-// far under that, so the cap never bites — it is passed along because the
-// library asks for it.
-const TEXT_CAP_BYTES = 163_840;
-
-// A dossier must stay under 1.5 MiB. Checked after writing, so a surprise
-// here fails loudly instead of shipping a dossier the gate would refuse.
-const DOSSIER_CAP_BYTES = 1_572_864;
-
-const GAME_DIR = "game";
-const SHOTS_DIR = "screenshots";
-const DOSSIER_FILE = "dossier.json";
-
-// The repository root is the directory this file lives in.
 const repoRoot = dirname(fileURLToPath(import.meta.url));
-
-// Where the artifact goes: the environment's directory, or out/ under the
-// working directory when the variable is absent.
 const outputDir = resolve(process.env.MAKEFUN_OUTPUT_DIR ?? "out");
 
-async function mustBeDirectory(path: string, label: string): Promise<void> {
-  const info = await stat(path).catch(() => null);
-  if (!info || !info.isDirectory()) {
-    throw new Error(`Lullock: ${label} is missing — expected a directory at ${path}`);
+function isImageName(name: string): boolean {
+  if (name.startsWith(".")) {
+    return false;
   }
-}
-
-async function copyTree(source: string, target: string): Promise<void> {
-  await cp(source, target, { recursive: true });
+  const lower = name.toLowerCase();
+  return lower.endsWith(".jpg") || lower.endsWith(".jpeg") || lower.endsWith(".png");
 }
 
 async function main(): Promise<void> {
-  const gameSource = join(repoRoot, GAME_DIR);
-  const shotsSource = join(repoRoot, SHOTS_DIR);
-  await mustBeDirectory(gameSource, "game/");
-  await mustBeDirectory(shotsSource, "screenshots/");
+  const gameDir = join(repoRoot, "game");
+  const screenshotsDir = join(repoRoot, "screenshots");
+
+  let gameStat;
+  try {
+    gameStat = await stat(gameDir);
+  } catch {
+    throw new Error(`pre-flight: game/ is missing in ${repoRoot}`);
+  }
+  if (!gameStat.isDirectory()) {
+    throw new Error(`pre-flight: ${gameDir} is not a directory`);
+  }
+  let indexStat;
+  try {
+    indexStat = await stat(join(gameDir, "index.html"));
+  } catch {
+    throw new Error(`pre-flight: game/index.html is missing in ${gameDir}`);
+  }
+  if (!indexStat.isFile()) {
+    throw new Error(`pre-flight: game/index.html in ${gameDir} is not a file`);
+  }
+
+  let entries: string[];
+  try {
+    entries = await readdir(screenshotsDir);
+  } catch {
+    throw new Error(`pre-flight: screenshots/ is missing in ${repoRoot}`);
+  }
+  const imageNames = entries.filter(isImageName).sort();
+  if (imageNames.length < 3) {
+    throw new Error(
+      `pre-flight: ${screenshotsDir} holds only ${imageNames.length} image(s)` +
+        `${imageNames.length > 0 ? ` (${imageNames.join(", ")})` : " (none found)"}; ` +
+        `this entry needs 3-4 renders (JPG/PNG) in screenshots/ before it can be built`,
+    );
+  }
 
   await mkdir(outputDir, { recursive: true });
+  await cp(gameDir, join(outputDir, "game"), { recursive: true });
+  await cp(screenshotsDir, join(outputDir, "screenshots"), { recursive: true });
 
-  // The judged artifact: the whole game, the screenshots, and the dossier.
-  await copyTree(gameSource, join(outputDir, GAME_DIR));
-  await copyTree(shotsSource, join(outputDir, SHOTS_DIR));
-
-  // The dossier is built from the repository's own game/ and screenshots/,
-  // never from the copies just written, so the source of truth stays the
-  // files under version control.
-  const dossier = await buildDossier(repoRoot, { text_max_bytes: TEXT_CAP_BYTES });
-  const dossierPath = join(outputDir, DOSSIER_FILE);
+  const dossier = buildDossier(repoRoot, { text_max_bytes: 163840 });
+  if (dossier.length > 1572864) {
+    throw new Error(`dossier too large: ${dossier.length} bytes exceeds 1572864 bytes`);
+  }
+  const dossierPath = join(outputDir, "dossier.json");
   await writeFile(dossierPath, dossier);
 
-  const written = await stat(dossierPath);
-  if (written.size > DOSSIER_CAP_BYTES) {
+  const copiedNames = (await readdir(join(outputDir, "screenshots")))
+    .filter(isImageName)
+    .sort();
+  const copiesMatch =
+    copiedNames.length === imageNames.length &&
+    copiedNames.every((name, index) => name === imageNames[index]);
+  if (!copiesMatch) {
     throw new Error(
-      `Lullock: dossier.json is ${written.size} bytes, over the ${DOSSIER_CAP_BYTES} byte cap`,
+      `copy check failed: screenshots in ${join(outputDir, "screenshots")} ` +
+        `do not match the ${imageNames.length} image(s) in ${screenshotsDir}`,
     );
   }
 
-  // Read back what was written and confirm it is the dossier the judge
-  // expects: the right schema, three or four screenshots, the first one
-  // the cover. A dossier that fails this never leaves the machine quietly.
-  const check = JSON.parse(await readFile(dossierPath, "utf8")) as {
-    schema?: unknown;
-    images?: unknown[];
-    cover?: unknown;
-  };
-  if (check.schema !== "makefun/dossier/v1") {
-    throw new Error(`Lullock: dossier.json has unexpected schema ${String(check.schema)}`);
+  const raw = await readFile(dossierPath, "utf8");
+  const parsed: { schema?: unknown; images?: unknown; cover?: unknown } = JSON.parse(raw);
+  if (parsed.schema !== "makefun/dossier/v1") {
+    throw new Error(`dossier check failed: schema is not "makefun/dossier/v1"`);
   }
-  if (!Array.isArray(check.images) || check.images.length < 3 || check.images.length > 4) {
+  if (!Array.isArray(parsed.images) || parsed.images.length < 3 || parsed.images.length > 4) {
     throw new Error(
-      `Lullock: dossier.json holds ${Array.isArray(check.images) ? check.images.length : "no"} images, expected 3 or 4`,
+      `dossier check failed: images must hold 3-4 items, got ${Array.isArray(parsed.images) ? parsed.images.length : "not an array"}`,
     );
   }
-  if (check.cover !== 0) {
-    throw new Error(`Lullock: dossier.json cover is ${String(check.cover)}, expected 0`);
+  if (parsed.cover !== 0) {
+    throw new Error(`dossier check failed: cover must be 0, got ${String(parsed.cover)}`);
   }
 
   console.log(
-    `Lullock: wrote ${dossierPath} (${written.size} bytes, ${check.images.length} images, cover 0)`,
+    `dossier: ${dossierPath} (${dossier.length} bytes), ${parsed.images.length} images, cover 0`,
   );
-  console.log(`Lullock: game/ and screenshots/ copied to ${outputDir}`);
+  console.log(`copied game/ and screenshots/ to ${outputDir}`);
 }
 
-try {
-  await main();
-} catch (error) {
-  console.error(error instanceof Error ? error.message : String(error));
+main().catch((err: unknown) => {
+  console.error(err instanceof Error ? err.message : String(err));
   process.exitCode = 1;
-}
+});
